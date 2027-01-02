@@ -38,25 +38,37 @@ class CzechSuggestions(private val frequencies: Map<String, Int>) {
         if (forms.none { !it.startsWith(prefix) }) return emptyList()
 
         val prev = context(previous)
-        val counts = if (prev == null) emptyMap() else forms.associateWith { count("$prev $it") }
         val peak = forms.maxOf { frequencies.getValue(it) }
-        return forms.sortedWith(
-            // Prefer a complete word unless it is a rare stem competing with common completions.
-            compareByDescending<String> {
-                it.length == prefix.length && (prefix in frequencies || frequencies.getValue(it) >= peak - 35)
-            }.thenByDescending { (counts[it] ?: 0L).let { n -> if (n >= 3) n else 0L } }
-                .thenByDescending { it == prefix }
-                .thenByDescending {
-                    // Prefer a short completion, and the formal -uji over a near-tied -uju.
-                    val informal = it.endsWith("uju") && it.dropLast(1) + "i" in frequencies
-                    frequencies.getValue(it) - 6 * (it.length - prefix.length) - (if (informal) 8 else 0)
-                }
-                .thenBy { it }
-        ).take(limit)
+        // Each form is weighed once and then sorted: `pri` and `pre` begin more than a thousand words, and this
+        // runs on every key.
+        return forms.map {
+            val frequency = frequencies.getValue(it)
+            // Prefer a short completion, and the formal -uji over a near-tied -uju.
+            val informal = it.endsWith("uju") && it.dropLast(1) + "i" in frequencies
+            Weighed(
+                word = it,
+                // Prefer a complete word unless it is a rare stem competing with common completions.
+                whole = it.length == prefix.length && (prefix in frequencies || frequency >= peak - 35),
+                count = if (prev == null) 0L else count("$prev $it").let { n -> if (n >= 3) n else 0L },
+                asTyped = it == prefix,
+                score = frequency - 6 * (it.length - prefix.length) - (if (informal) 8 else 0),
+            )
+        }.sortedWith(
+            compareByDescending<Weighed> { it.whole }
+                .thenByDescending { it.count }
+                .thenByDescending { it.asTyped }
+                .thenByDescending { it.score }
+                .thenBy { it.word }
+        ).take(limit).map { it.word }
     }
+
+    private class Weighed(
+        val word: String, val whole: Boolean, val count: Long, val asTyped: Boolean, val score: Int,
+    )
 
     companion object {
         private const val MIN_LENGTH = 3
+        private const val LEADING_FORMS = 2
         private const val MARKED = "áčďéěíňóřšťúůýž"
         private const val PLAIN = "acdeeinorstuuyz"
 
@@ -69,8 +81,22 @@ class CzechSuggestions(private val frequencies: Map<String, Int>) {
             repeat(MIN_LENGTH) { append(plain(word[it])) }
         }
 
+        /**
+         * The strip's order, in lower-case keys: what stands behind a shortcut, the best two Czech [forms], the
+         * words to [keep] in sight, and then the rest of both. [strip] is what the strip would hold without them.
+         *
+         * The user's own words are kept in sight and never replace the Czech ones: Space keeps a word as typed, so
+         * whoever leaves the accents off has taught the keyboard `posli` by the second time, and still wants `pošli`.
+         */
+        fun order(
+            forms: List<String>, strip: Collection<String>, first: Set<String>, keep: Set<String>, limit: Int,
+        ): List<String> =
+            (strip.filter { it in first } + forms.take(LEADING_FORMS) + strip.filter { it in keep } + forms + strip)
+                .distinct().take(limit)
+
+        /** In capitals from four letters on: three are more likely an acronym. */
         fun accepts(word: String): Boolean = word.length in MIN_LENGTH..48 &&
             word.all { it.lowercaseChar() in 'a'..'z' || it.lowercaseChar() in MARKED } &&
-            word.drop(1).none { it.isUpperCase() }
+            (word.drop(1).none { it.isUpperCase() } || word.length > MIN_LENGTH && word.none { it.isLowerCase() })
     }
 }

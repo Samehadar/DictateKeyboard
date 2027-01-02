@@ -37,6 +37,59 @@ class CzechSuggestionsTest {
     }
 
     @Test
+    fun aWholeWordComesBeforeItsCompletionsUnlessItIsRare() {
+        val forms = CzechSuggestions(mapOf("musí" to 205, "musím" to 216))
+        assertEquals(listOf("musí", "musím"), forms.suggest("musi", null, 3) { 0L })
+        assertEquals("potřebuji", offer("potreb").first())
+    }
+
+    @Test
+    fun aWordTaughtWithoutItsAccentsDoesNotEndTheCzechSuggestions() {
+        // Space keeps `posli` as typed, and the second time the keyboard has learned it.
+        assertEquals(
+            listOf("pošli", "poslíček", "posli", "poslíčka", "poli"),
+            CzechSuggestions.order(
+                forms = listOf("pošli", "poslíček", "poslíčka"), strip = listOf("posli", "poli"),
+                first = emptySet(), keep = setOf("posli"), limit = 8,
+            ),
+        )
+    }
+
+    @Test
+    fun theUsersOwnWordsStayInTheStrip() {
+        val forms = List(8) { "pět$it" }
+        // Eight Czech spellings would fill the strip and push a name out of it.
+        assertEquals(
+            listOf("pět0", "pět1", "petřík", "pět2"),
+            CzechSuggestions.order(forms, listOf("petřík", "pet"), first = emptySet(), keep = setOf("petřík"), limit = 4),
+        )
+        // What the user stored behind a shortcut goes on leading, and nothing is listed twice.
+        assertEquals(
+            listOf("petr@example.com", "pět0", "pět1", "pět2"),
+            CzechSuggestions.order(
+                forms, listOf("petr@example.com", "pět1"), first = setOf("petr@example.com"), keep = setOf("pět1"), limit = 4,
+            ),
+        )
+    }
+
+    @Test
+    fun aStripWithoutOwnWordsPutsTheCzechSpellingsFirst() {
+        assertEquals(
+            listOf("příliš", "přílišné", "prilis"),
+            CzechSuggestions.order(
+                listOf("příliš", "přílišné"), listOf("prilis"), first = emptySet(), keep = emptySet(), limit = 8,
+            ),
+        )
+    }
+
+    @Test
+    fun aWordInCapitalsGetsItsAccentsToo() {
+        // Without them the normal strip takes over, and there Space turns POSLI into POLI.
+        assertEquals(listOf("pošli"), offer("POSLI"))
+        assertTrue(offer("PosLI").isEmpty())
+    }
+
+    @Test
     fun respectsBoundsAndLeavesAcronymsAndMixedCaseAlone() {
         for (x in listOf("USA", "EU", "follow-up", "eMail", "a@b", "a1b", "a", "", "a".repeat(90))) {
             assertFalse(CzechSuggestions.accepts(x))

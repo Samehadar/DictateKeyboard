@@ -16,6 +16,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import dev.patrickgold.florisboard.ime.core.Subtype
 import dev.patrickgold.florisboard.ime.core.SubtypeLayoutMap
 import dev.patrickgold.florisboard.ime.core.SubtypeNlpProviderMap
+import dev.patrickgold.florisboard.ime.dictionary.DictionaryManager
+import dev.patrickgold.florisboard.ime.dictionary.UserDictionaryEntry
 import dev.patrickgold.florisboard.ime.editor.EditorContent
 import dev.patrickgold.florisboard.ime.editor.EditorRange
 import dev.patrickgold.florisboard.ime.nlp.latin.GlideDictionaryCatalog
@@ -405,6 +407,48 @@ class DictionaryLanguagesTest {
             val result = runBlocking { provider.spell(fr, word, emptyList(), emptyList(), 4, true, false) }
             Log.i(TAG, "fr  spell($word) -> valid=${result.isValidWord}")
             assertTrue("$word must not be flagged as a typo", result.isValidWord)
+        }
+    }
+
+    // --- Czech: accents left off are offered, and Space keeps what was typed (issue #555) ---------
+
+    private val czechWithoutAccents = mapOf(
+        "posli" to "pošli", "dekuji" to "děkuji", "jeste" to "ještě", "Ktere" to "Které", "POSLI" to "POŠLI",
+        "DEKUJI" to "DĚKUJI",
+    )
+
+    private fun assertCzechLeadsAndSpaceKeepsTheWord(typed: String, expected: String) {
+        val cs = subtypeFor("cs", "qwertz")
+        val out = suggestionsFor(cs, typed)
+        Log.i(TAG, "cs  $typed -> $out")
+        assertEquals("$typed -> $out", expected, out.firstOrNull())
+        assertEquals("$typed must not be replaced", null, autoCommitted(cs, typed))
+    }
+
+    @Test
+    fun czechOffersTheAccentsAndLeavesSpaceAlone() {
+        ensureDictionary("cs")
+        for ((typed, expected) in czechWithoutAccents) assertCzechLeadsAndSpaceKeepsTheWord(typed, expected)
+        // The fix Space would make without the Czech spellings takes a tap now, so it has to be in sight.
+        val out = suggestionsFor(subtypeFor("cs", "qwertz"), "jeste")
+        assertTrue("jste is out of sight in $out", "jste" in out.take(3))
+    }
+
+    @Test
+    fun czechStillOffersTheAccentsForAWordTheUserTaughtWithoutThem() {
+        ensureDictionary("cs")
+        val dictionaries = DictionaryManager.default().also { it.loadUserDictionariesIfNecessary() }
+        val dao = requireNotNull(dictionaries.florisUserDictionaryDao()) { "no personal dictionary" }
+        val before = dao.queryExact("posli").map { it.id }
+        // What the keyboard does by itself once `posli` has been typed a few times.
+        dao.insert(UserDictionaryEntry(0, "posli", 255, "cs", null))
+        try {
+            assertCzechLeadsAndSpaceKeepsTheWord("posli", "pošli")
+            val out = suggestionsFor(subtypeFor("cs", "qwertz"), "posli")
+            assertTrue("the word itself is missing from $out", "posli" in out)
+        } finally {
+            // Only the row added above: the word may have been in this dictionary already.
+            dao.queryExact("posli").filter { it.id !in before }.forEach(dao::delete)
         }
     }
 

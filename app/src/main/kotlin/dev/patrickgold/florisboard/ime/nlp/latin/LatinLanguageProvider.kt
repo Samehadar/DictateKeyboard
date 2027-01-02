@@ -2288,26 +2288,34 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
         // The Czech strip is a separate, opt-in-by-locale lookup. In particular,
         // never add cs to DictFold.ACCENT_FOLDED: that also controls Space.
         if (index.lang == "cs" && normalizeLang(subtype.primaryLocale.language) == "cs" &&
-            CzechSuggestions.accepts(word) && shortcutExpansions.isEmpty() && personal.isEmpty() && learned.isEmpty() &&
-            !isUsersOwnSpelling(word, subtype) && !isLowercaseWordInAnotherLanguage(word.lowercase(), subtype)
+            CzechSuggestions.accepts(word) && !isLowercaseWordInAnotherLanguage(word.lowercase(), subtype)
         ) {
+            currentCoroutineContext().ensureActive()
             val previous = previousWordOf(content, index)
             val pairs = if (previous == null) NgramIndex.EMPTY else bigramsFor(subtype)
             val choices = index.czech.suggest(word, previous, maxCandidateCount, pairs::countOf)
             if (choices.isNotEmpty()) {
-                val strip = LinkedHashMap<String, SuggestionCandidate>()
+                val czech = LinkedHashMap<String, SuggestionCandidate>()
                 for (choice in choices) {
                     val text = cased(index.canonical[choice] ?: choice)
-                    strip[text.lowercase()] = WordSuggestionCandidate(
+                    czech[text.lowercase()] = WordSuggestionCandidate(
                         text = text, confidence = (index.freq[choice] ?: 0) / 255.0,
                         isEligibleForAutoCommit = false, sourceProvider = this,
                     )
                 }
-                // Do not let a competing stock typo fix silently replace a Czech match.
-                for ((key, candidate) in out) {
-                    if (!candidate.isEligibleForAutoCommit) strip.putIfAbsent(key, candidate)
+                // The user's own words, and the fix Space would have made, keep a place among the Czech spellings.
+                val own = personal.mapTo(HashSet()) { it.lowercase() }
+                out.forEach { (key, candidate) -> if (candidate.isLearned) own.add(key) }
+                val keep = own + out.filterValues { it.isEligibleForAutoCommit }.keys
+                // Do not let a competing stock typo fix silently replace a Czech match: it takes a tap as well.
+                val strip = out.mapValues { (_, candidate) ->
+                    if (candidate is WordSuggestionCandidate) candidate.copy(isEligibleForAutoCommit = false) else candidate
                 }
-                return strip.values.take(maxCandidateCount)
+                // A word of the user's own keeps its mark, or a long press could not take it back.
+                return CzechSuggestions.order(
+                    forms = czech.keys.toList(), strip = strip.keys,
+                    first = shortcutExpansions.mapTo(HashSet()) { it.lowercase() }, keep = keep, limit = maxCandidateCount,
+                ).mapNotNull { key -> strip[key]?.takeIf { key in own } ?: czech[key] ?: strip[key] }
             }
         }
         return out.values.take(maxCandidateCount)
